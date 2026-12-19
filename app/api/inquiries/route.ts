@@ -117,7 +117,7 @@ export async function POST(req: Request) {
               if (email) tasks.push(notifySellersOfBiddingEmail(email, inquiryId, productName).catch(() => false));
             });
           } else {
-            if (contact.phone) tasks.push(notifySellerOfNewInquirySMS(contact.phone).catch(() => false));
+            if (contact.phone) tasks.push(notifySellerOfNewInquirySMS(contact.phone, inquiryId).catch(() => false));
             targetEmails.forEach((email: string) => {
               if (email) tasks.push(notifySellerOfNewInquiryEmail(email, inquiryId, productName).catch(() => false));
             });

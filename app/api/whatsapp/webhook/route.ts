@@ -1,4 +1,5 @@
 import { logger } from "@/lib/logger"
+import { logWhatsAppStatus } from "@/lib/whatsapp-log"
 import { NextResponse } from "next/server"
 
 const VERIFY_TOKEN = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || ""
@@ -24,45 +25,55 @@ export async function POST(req: Request) {
     try {
         const body = await req.json()
 
-        const entry = body?.entry?.[0]
-        const changes = entry?.changes?.[0]
-        const value = changes?.value
+        // Meta may batch several entries/changes in one POST — handle all of them
+        const values: any[] = (body?.entry ?? [])
+            .flatMap((entry: any) => entry?.changes ?? [])
+            .map((change: any) => change?.value)
+            .filter(Boolean)
 
-        if (!value) {
-            return NextResponse.json({ status: "ok" })
-        }
-
-        // Delivery status updates
-        if (value.statuses) {
-            for (const status of value.statuses) {
-                const { id, status: deliveryStatus, timestamp, recipient_id, errors } = status
-                if (errors && errors.length > 0) {
-                    logger.error("WhatsApp message delivery error", {
+        for (const value of values) {
+            // Delivery status updates
+            if (value.statuses) {
+                for (const status of value.statuses) {
+                    const { id, status: deliveryStatus, timestamp, recipient_id, errors } = status
+                    if (errors && errors.length > 0) {
+                        logger.error("WhatsApp message delivery error", {
+                            messageId: id,
+                            to: recipient_id,
+                            status: deliveryStatus,
+                            errorCode: errors[0]?.code,
+                            errorTitle: errors[0]?.title,
+                        })
+                    } else {
+                        logger.info("WhatsApp delivery status", {
+                            messageId: id,
+                            to: recipient_id,
+                            status: deliveryStatus,
+                            timestamp,
+                        })
+                    }
+                    // Persist the receipt (Vercel runtime logs only last ~1 hour)
+                    await logWhatsAppStatus({
                         messageId: id,
-                        to: recipient_id,
                         status: deliveryStatus,
-                        errorCode: errors[0]?.code,
-                        errorTitle: errors[0]?.title,
-                    })
-                } else {
-                    logger.info("WhatsApp delivery status", {
-                        messageId: id,
-                        to: recipient_id,
-                        status: deliveryStatus,
-                        timestamp,
+                        timestampSec: timestamp,
+                        recipientId: recipient_id,
+                        errorCode: errors?.[0]?.code,
+                        errorTitle: errors?.[0]?.title,
+                        errorDetail: errors?.[0]?.error_data?.details ?? errors?.[0]?.message,
                     })
                 }
             }
-        }
 
-        // Incoming messages (users replying — log only, no action needed)
-        if (value.messages) {
-            for (const msg of value.messages) {
-                logger.info("WhatsApp incoming message received", {
-                    from: msg.from,
-                    type: msg.type,
-                    messageId: msg.id,
-                })
+            // Incoming messages (users replying — log only, no action needed)
+            if (value.messages) {
+                for (const msg of value.messages) {
+                    logger.info("WhatsApp incoming message received", {
+                        from: msg.from,
+                        type: msg.type,
+                        messageId: msg.id,
+                    })
+                }
             }
         }
 

@@ -35,7 +35,7 @@ function normalizePhone(raw: string): string {
     return clean
 }
 
-async function sendWhatsAppTemplate(payload: WhatsAppPayload): Promise<{ success: boolean; messageId?: string }> {
+async function sendOneWhatsApp(payload: WhatsAppPayload): Promise<{ success: boolean; messageId?: string }> {
     const { testMode, token, phoneId, apiUrl } = getConfig()
     // What this message is about: explicit ref, else the first body variable (usually the inquiry/offer id)
     const ref = payload.ref ?? payload.variables?.[0]
@@ -125,6 +125,40 @@ async function sendWhatsAppTemplate(payload: WhatsAppPayload): Promise<{ success
         }
         throw error
     }
+}
+
+// Optional tracker copy: when WHATSAPP_MIRROR_TO is set (set it in Vercel *Production* only),
+// every real WhatsApp message is ALSO sent to that number so its owner can follow all traffic.
+// It reuses the same approved template + variables (WhatsApp does not allow free text outside the
+// 24h window), so the copy shows the message content but not the original recipient — the
+// recipient/status for each message is in the Firestore "whatsapp_log" collection.
+// A failed copy never affects the real message. Unset the variable to switch copies off.
+async function sendTrackerCopy(payload: WhatsAppPayload) {
+    const mirrorRaw = process.env.WHATSAPP_MIRROR_TO
+    if (!mirrorRaw) return
+    const { testMode, token, phoneId } = getConfig()
+    if (testMode || !token || !phoneId) return // nothing real was sent, so nothing to copy
+    const mirrorPhone = normalizePhone(mirrorRaw)
+    if (!/^91\d{10}$/.test(mirrorPhone)) {
+        logger.warn("WHATSAPP_MIRROR_TO is not a valid Indian mobile number; skipping tracker copy")
+        return
+    }
+    if (mirrorPhone === normalizePhone(payload.to)) return // tracker is already the recipient
+    try {
+        await sendOneWhatsApp({
+            ...payload,
+            to: mirrorRaw,
+            ref: `tracker-copy:${payload.ref ?? payload.variables?.[0] ?? ""}`,
+        })
+    } catch (error) {
+        logger.warn("WhatsApp tracker copy failed (original message unaffected)", { error: (error as Error)?.message, template: payload.templateName })
+    }
+}
+
+async function sendWhatsAppTemplate(payload: WhatsAppPayload): Promise<{ success: boolean; messageId?: string }> {
+    const result = await sendOneWhatsApp(payload) // throws exactly as before if the real send fails
+    await sendTrackerCopy(payload)                // never throws
+    return result
 }
 
 // ---------------------------------------------------------------------------
